@@ -1,0 +1,48 @@
+{
+  "test_date": "2025-12-25T20:22:39.373938",
+  "server_path": "src/server.py",
+  "project_root": ".",
+  "tests": {
+    "server_startup": {
+      "status": "passed",
+      "message": "Server and job manager import successfully",
+      "details": "Both server.py and job manager load without errors"
+    },
+    "tool_listing": {
+      "status": "passed",
+      "message": "Found 16 tools (expected >= 10)",
+      "tool_count": 16
+    },
+    "sync_tools": {
+      "status": "failed",
+      "message": "Sync tool test failed",
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\nTypeError: 'FunctionTool' object is not callable\n"
+    },
+    "job_management": {
+      "status": "passed",
+      "message": "Job management functions working",
+      "details": "list_jobs and error handling work correctly"
+    },
+    "error_handling": {
+      "status": "failed",
+      "message": "Error handling test failed",
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\nTypeError: 'FunctionTool' object is not callable\n"
+    },
+    "file_validation": {
+      "status": "passed",
+      "message": "File validation successful",
+      "details": "Test file exists and has size 201829 bytes"
+    }
+  },
+  "issues": [],
+  "summary": {
+    "total_tests": 6,
+    "passed": 4,
+    "failed": 2,
+    "errors": 0,
+    "pass_rate": "66.7%",
+    "overall_status": "FAILED"
+  }
+}

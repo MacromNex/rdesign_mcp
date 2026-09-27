@@ -1,0 +1,42 @@
+{
+  "description": "Fast evaluation configuration for quick testing",
+  "version": "1.0.0",
+  "inherits_from": "default.json",
+
+  "model": {
+    "hidden": 128,
+    "k_neighbors": 20,
+    "vocab_size": 4,
+    "num_encoder_layers": 3,
+    "num_decoder_layers": 3,
+    "dropout": 0.1,
+    "smoothing": 0.1,
+    "ss_temp": 0.5
+  },
+
+  "processing": {
+    "seed": 111,
+    "batch_size": 4,
+    "device": "auto",
+    "num_workers": 0,
+    "load_full_data": false
+  },
+
+  "evaluation": {
+    "detailed_analysis": false,
+    "save_predictions": false,
+    "max_analysis_samples": 100
+  },
+
+  "data_loading": {
+    "supported_modes": ["test"],
+    "max_analysis_samples": 100,
+    "include_visualization": false
+  },
+
+  "output": {
+    "save_json": true,
+    "save_plots": false,
+    "create_reports": true
+  }
+}

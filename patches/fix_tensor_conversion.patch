@@ -1,0 +1,39 @@
+--- a/examples/use_case_1_rna_sequence_design.py
++++ b/examples/use_case_1_rna_sequence_design.py
+@@ -200,7 +200,13 @@
+         return log_probs
+
+     def _to_device(self, tensors):
+-        """Move tensors to device"""
+-        return tuple(t.to(self.device) for t in tensors)
++        """Move tensors to device, handling both numpy arrays and PyTorch tensors"""
++        result = []
++        for t in tensors:
++            if isinstance(t, np.ndarray):
++                # Convert numpy array to PyTorch tensor first
++                result.append(torch.from_numpy(t).to(self.device))
++            else:
++                result.append(t.to(self.device))
++        return tuple(result)
+
+     def batch_design(self, data_loader, output_file=None):
+
+--- a/examples/use_case_3_model_evaluation.py
++++ b/examples/use_case_3_model_evaluation.py
+@@ -287,7 +287,13 @@
+         }
+
+     def _to_device(self, tensors):
+-        """Move tensors to device"""
+-        return tuple(t.to(self.device) for t in tensors)
++        """Move tensors to device, handling both numpy arrays and PyTorch tensors"""
++        result = []
++        for t in tensors:
++            if isinstance(t, np.ndarray):
++                # Convert numpy array to PyTorch tensor first
++                result.append(torch.from_numpy(t).to(self.device))
++            else:
++                result.append(t.to(self.device))
++        return tuple(result)
+
+     def generate_report(self, output_file=None):

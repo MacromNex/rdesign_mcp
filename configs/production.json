@@ -1,0 +1,48 @@
+{
+  "description": "Production configuration for comprehensive analysis",
+  "version": "1.0.0",
+  "inherits_from": "default.json",
+
+  "model": {
+    "hidden": 128,
+    "k_neighbors": 30,
+    "vocab_size": 4,
+    "num_encoder_layers": 3,
+    "num_decoder_layers": 3,
+    "dropout": 0.1,
+    "smoothing": 0.1,
+    "ss_temp": 0.5
+  },
+
+  "processing": {
+    "seed": 111,
+    "batch_size": 1,
+    "device": "cuda",
+    "num_workers": 4,
+    "load_full_data": true
+  },
+
+  "constraints": {
+    "weigth_clu_con": 0.5,
+    "weigth_sam_con": 0.5,
+    "apply_ss_constraints": true
+  },
+
+  "evaluation": {
+    "detailed_analysis": true,
+    "save_predictions": true,
+    "max_analysis_samples": 10000
+  },
+
+  "data_loading": {
+    "supported_modes": ["train", "val", "test"],
+    "max_analysis_samples": 10000,
+    "include_visualization": true
+  },
+
+  "output": {
+    "save_json": true,
+    "save_plots": true,
+    "create_reports": true
+  }
+}

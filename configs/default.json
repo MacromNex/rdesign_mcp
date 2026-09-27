@@ -1,0 +1,62 @@
+{
+  "description": "Default configuration for RDesign MCP scripts",
+  "version": "1.0.0",
+
+  "model": {
+    "hidden": 128,
+    "k_neighbors": 30,
+    "vocab_size": 4,
+    "num_encoder_layers": 3,
+    "num_decoder_layers": 3,
+    "dropout": 0.1,
+    "smoothing": 0.1,
+    "ss_temp": 0.5
+  },
+
+  "features": {
+    "node_feat_types": ["angle", "distance", "direction"],
+    "edge_feat_types": ["orientation", "distance", "direction"]
+  },
+
+  "processing": {
+    "seed": 111,
+    "batch_size": 1,
+    "device": "auto",
+    "num_workers": 0,
+    "load_full_data": false
+  },
+
+  "constraints": {
+    "weigth_clu_con": 0.5,
+    "weigth_sam_con": 0.5,
+    "apply_ss_constraints": true
+  },
+
+  "rna": {
+    "alphabet": "AUCG",
+    "nucleotides": "AUCG",
+    "rna_map": {
+      "ADE": "A", "URA": "U", "GUA": "G", "CYT": "C",
+      "A": "A", "U": "U", "G": "G", "C": "C"
+    },
+    "required_atoms": ["P", "C1'", "N1", "N9"]
+  },
+
+  "evaluation": {
+    "detailed_analysis": true,
+    "save_predictions": true,
+    "max_analysis_samples": 1000
+  },
+
+  "data_loading": {
+    "supported_modes": ["train", "val", "test"],
+    "max_analysis_samples": 1000,
+    "include_visualization": false
+  },
+
+  "output": {
+    "save_json": true,
+    "save_plots": false,
+    "create_reports": true
+  }
+}
