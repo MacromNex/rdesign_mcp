@@ -6,6 +6,9 @@ Provides both synchronous and asynchronous (submit) APIs for all tools.
 from fastmcp import FastMCP
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+import os
+import subprocess
+import uuid
 import sys
 import json
 
@@ -18,9 +21,171 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from jobs.manager import job_manager
 from loguru import logger
+from tools.rdesign import (
+    load_secondary_structure,
+    resolve_model_python,
+    validate_rna_structure as validate_structure,
+)
 
 # Create MCP server
 mcp = FastMCP("RDesign")
+
+
+def _model_checkpoint() -> Path:
+    configured = os.environ.get("RDESIGN_CHECKPOINT")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (MCP_ROOT / "repo" / "RDesign" / "checkpoints" / "checkpoint.pth").resolve()
+
+
+TRUSTED_ROOT = Path(os.environ.get("RDESIGN_TRUSTED_ROOT", "/data1024")).resolve()
+
+
+def _trusted_path(value: str, *, must_exist: bool = False) -> Path:
+    candidate = Path(value).expanduser().resolve()
+    try:
+        candidate.relative_to(TRUSTED_ROOT)
+    except ValueError as exc:
+        raise ValueError(f"Path is outside {TRUSTED_ROOT}: {candidate}") from exc
+    if must_exist and not candidate.exists():
+        raise FileNotFoundError(f"Path not found: {candidate}")
+    return candidate
+
+
+def _run_model_script(command: list[str], cwd: Path, timeout: int = 1800) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env={**os.environ, "PYTHONPATH": str(SCRIPTS_DIR)},
+    )
+
+
+def _run_design_tool(
+    pdb_file: str,
+    ss_file: Optional[str],
+    output_file: Optional[str],
+    device: int,
+    temperature: float,
+    apply_ss: bool,
+) -> dict:
+    try:
+        pdb_path = _trusted_path(pdb_file, must_exist=True)
+    except (ValueError, FileNotFoundError) as exc:
+        return {"status": "error", "error": str(exc)}
+    checkpoint = _model_checkpoint()
+    if not checkpoint.is_file():
+        return {"status": "error", "error": f"Checkpoint not found: {checkpoint}"}
+    if output_file is None:
+        output_path = TRUSTED_ROOT / "macromnex/tmp/rdesign_mcp" / f"sync-{uuid.uuid4().hex}.json"
+    else:
+        output_path = _trusted_path(output_file)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    model_python = resolve_model_python()
+    command = [
+        model_python,
+        str(SCRIPTS_DIR / "rna_sequence_design.py"),
+        "--pdb", str(pdb_path),
+        "--checkpoint", str(checkpoint),
+        "--output", str(output_path),
+        "--device", "cpu" if device < 0 else f"cuda:{device}",
+        "--temperature", str(temperature),
+    ]
+    if apply_ss:
+        if not ss_file:
+            return {"status": "error", "error": "ss_file is required for SS-constrained design"}
+        command.extend(["--ss", str(_trusted_path(ss_file, must_exist=True))])
+    else:
+        command.append("--no-ss")
+    if device >= 0:
+        scheduler = Path(os.environ.get("RDESIGN_GPU_SCHEDULER", "/data1024/macromnex/runtime/gpu/with_gpu.py"))
+        profile = os.environ.get("RDESIGN_GPU_PROFILE", "rdesign_mcp")
+        command = [sys.executable, str(scheduler), "run", "--project", "rdesign_mcp", "--profile", profile, "--priority", "P1", "--device", str(device), "--timeout", "1800", "--"] + command
+    completed = _run_model_script(command, MCP_ROOT, timeout=1900)
+    if completed.returncode != 0:
+        return {
+            "status": "error",
+            "error": "Model script failed",
+            "returncode": completed.returncode,
+            "stderr": completed.stderr[-4000:],
+        }
+    if not output_path.is_file():
+        return {"status": "error", "error": f"Model script did not create {output_path}"}
+    return {"status": "success", **json.loads(output_path.read_text())}
+
+
+def _run_dataset_tool(
+    data_root: str,
+    output_dir: Optional[str],
+    max_samples: Optional[int],
+) -> dict:
+    try:
+        root_path = _trusted_path(data_root, must_exist=True)
+        output_path = _trusted_path(output_dir) if output_dir else (
+            TRUSTED_ROOT / "macromnex/tmp/rdesign_mcp" / f"analysis-{uuid.uuid4().hex}"
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        return {"status": "error", "error": str(exc)}
+    model_python = resolve_model_python()
+    command = [
+        model_python,
+        str(SCRIPTS_DIR / "rna_data_loading.py"),
+        "--input", str(root_path),
+        "--output", str(output_path),
+    ]
+    if max_samples is not None:
+        command.extend(["--max_samples", str(max_samples)])
+    completed = _run_model_script(command, MCP_ROOT, timeout=1800)
+    if completed.returncode != 0:
+        return {
+            "status": "error",
+            "error": "Dataset script failed",
+            "returncode": completed.returncode,
+            "stderr": completed.stderr[-4000:],
+        }
+    result_file = output_path / "data_analysis.json"
+    if not result_file.is_file():
+        return {"status": "error", "error": f"Analysis output not found: {result_file}"}
+    return {"status": "success", **json.loads(result_file.read_text())}
+
+
+def _run_evaluation_tool(
+    data_root: str,
+    checkpoint_path: str,
+    output_dir: Optional[str],
+    device: str,
+) -> dict:
+    try:
+        root_path = _trusted_path(data_root, must_exist=True)
+        checkpoint = _trusted_path(checkpoint_path, must_exist=True)
+        output_path = _trusted_path(output_dir) if output_dir else (
+            TRUSTED_ROOT / "macromnex/tmp/rdesign_mcp" / f"evaluation-{uuid.uuid4().hex}"
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        return {"status": "error", "error": str(exc)}
+    model_python = resolve_model_python()
+    command = [
+        model_python,
+        str(SCRIPTS_DIR / "rna_model_evaluation.py"),
+        "--input", str(root_path),
+        "--checkpoint", str(checkpoint),
+        "--output", str(output_path),
+        "--device", device,
+    ]
+    completed = _run_model_script(command, MCP_ROOT, timeout=1800)
+    if completed.returncode != 0:
+        return {
+            "status": "error",
+            "error": "Evaluation script failed",
+            "returncode": completed.returncode,
+            "stderr": completed.stderr[-4000:],
+        }
+    result_file = output_path / "evaluation_results.json"
+    if not result_file.is_file():
+        return {"status": "error", "error": f"Evaluation output not found: {result_file}"}
+    return {"status": "success", **json.loads(result_file.read_text())}
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -112,34 +277,20 @@ def predict_rna_sequence_with_ss(
 
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
-        ss_file: Path to .npy file containing secondary structure contact map
-        output_file: Optional path to save results as FASTA
+        ss_file: Dot-bracket .ss/.txt or scalar-string .npy file
+        output_file: Optional JSON file or output directory
         device: Device for computation (-1 for CPU, 0+ for GPU)
-        temperature: Sampling temperature for sequence generation
+        temperature: Secondary-structure temperature
 
     Returns:
         Dictionary with predicted sequence, recovery rate, and metadata
     """
-    from rna_sequence_design import run_rna_sequence_design
-
     try:
-        # For this function, we'll create a temporary data structure
-        # Since the original script expects a directory structure
-        result = run_rna_sequence_design(
-            data_root=".",  # Will be handled by the script
-            checkpoint_path="repo/RDesign/checkpoints/checkpoint.pth",
-            output_file=output_file,
-            config={
-                "device": "cuda" if device >= 0 else "cpu",
-                "ss_temp": temperature
-            },
-            pdb_file=pdb_file,
-            ss_file=ss_file
+        return _run_design_tool(
+            pdb_file, ss_file, output_file, device, temperature, apply_ss=True
         )
-
-        return {"status": "success", **result}
     except FileNotFoundError as e:
-        return {"status": "error", "error": f"File not found: {e}"}
+        return {"status": "error", "error_type": "file_not_found", "error": f"File not found: {e}"}
     except Exception as e:
         logger.error(f"RNA sequence prediction failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -159,30 +310,19 @@ def predict_rna_sequence_no_ss(
 
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
-        output_file: Optional path to save results as FASTA
+        output_file: Optional JSON file or output directory
         device: Device for computation (-1 for CPU, 0+ for GPU)
-        temperature: Sampling temperature for sequence generation
+        temperature: Secondary-structure temperature
 
     Returns:
         Dictionary with predicted sequence, recovery rate, and metadata
     """
-    from rna_sequence_design import run_rna_sequence_design
-
     try:
-        result = run_rna_sequence_design(
-            data_root=".",
-            checkpoint_path="repo/RDesign/checkpoints/checkpoint.pth",
-            output_file=output_file,
-            config={
-                "device": "cuda" if device >= 0 else "cpu",
-                "ss_temp": temperature
-            },
-            pdb_file=pdb_file
+        return _run_design_tool(
+            pdb_file, None, output_file, device, temperature, apply_ss=False
         )
-
-        return {"status": "success", **result}
     except FileNotFoundError as e:
-        return {"status": "error", "error": f"File not found: {e}"}
+        return {"status": "error", "error_type": "file_not_found", "error": f"File not found: {e}"}
     except Exception as e:
         logger.error(f"RNA sequence prediction failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -206,18 +346,10 @@ def analyze_rna_dataset(
     Returns:
         Dictionary with dataset analysis, statistics, and metadata
     """
-    from rna_data_loading import run_rna_data_loading
-
     try:
-        result = run_rna_data_loading(
-            data_root=data_root,
-            output_dir=output_dir,
-            config={"max_analysis_samples": max_samples} if max_samples else None
-        )
-
-        return {"status": "success", **result}
+        return _run_dataset_tool(data_root, output_dir, max_samples)
     except FileNotFoundError as e:
-        return {"status": "error", "error": f"Data directory not found: {e}"}
+        return {"status": "error", "error_type": "file_not_found", "error": f"Data directory not found: {e}"}
     except Exception as e:
         logger.error(f"Dataset analysis failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -244,19 +376,10 @@ def evaluate_rna_model(
     Returns:
         Dictionary with evaluation metrics, classification results, and metadata
     """
-    from rna_model_evaluation import run_rna_model_evaluation
-
     try:
-        result = run_rna_model_evaluation(
-            data_root=data_root,
-            checkpoint_path=checkpoint_path,
-            output_dir=output_dir,
-            config={"device": device}
-        )
-
-        return {"status": "success", **result}
+        return _run_evaluation_tool(data_root, checkpoint_path, output_dir, device)
     except FileNotFoundError as e:
-        return {"status": "error", "error": f"File not found: {e}"}
+        return {"status": "error", "error_type": "file_not_found", "error": f"File not found: {e}"}
     except Exception as e:
         logger.error(f"Model evaluation failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -282,10 +405,10 @@ def submit_rna_sequence_prediction_with_ss(
 
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
-        ss_file: Path to .npy file containing secondary structure contact map
+        ss_file: Dot-bracket .ss/.txt or scalar-string .npy file
         output_dir: Directory to save outputs
         device: Device for computation (-1 for CPU, 0+ for GPU)
-        temperature: Sampling temperature for sequence generation
+        temperature: Secondary-structure temperature
         job_name: Optional name for the job (for easier tracking)
 
     Returns:
@@ -299,15 +422,18 @@ def submit_rna_sequence_prediction_with_ss(
     return job_manager.submit_job(
         script_path=script_path,
         args={
-            "input": ".",
             "checkpoint": "repo/RDesign/checkpoints/checkpoint.pth",
             "output": output_dir,
             "device": "cuda" if device >= 0 else "cpu",
-            "pdb_file": pdb_file,
-            "ss_file": ss_file,
+            "pdb": pdb_file,
+            "ss": ss_file,
             "temperature": temperature
         },
-        job_name=job_name
+        job_name=job_name,
+        python_executable=resolve_model_python(),
+        use_gpu_scheduler=device >= 0,
+        gpu_device=max(device, 0),
+        priority="P1",
     )
 
 @mcp.tool()
@@ -328,7 +454,7 @@ def submit_rna_sequence_prediction_no_ss(
         pdb_file: Path to PDB file containing 3D RNA structure
         output_dir: Directory to save outputs
         device: Device for computation (-1 for CPU, 0+ for GPU)
-        temperature: Sampling temperature for sequence generation
+        temperature: Secondary-structure temperature
         job_name: Optional name for the job
 
     Returns:
@@ -339,14 +465,18 @@ def submit_rna_sequence_prediction_no_ss(
     return job_manager.submit_job(
         script_path=script_path,
         args={
-            "input": ".",
             "checkpoint": "repo/RDesign/checkpoints/checkpoint.pth",
             "output": output_dir,
             "device": "cuda" if device >= 0 else "cpu",
-            "pdb_file": pdb_file,
+            "pdb": pdb_file,
+            "no-ss": True,
             "temperature": temperature
         },
-        job_name=job_name
+        job_name=job_name,
+        python_executable=resolve_model_python(),
+        use_gpu_scheduler=device >= 0,
+        gpu_device=max(device, 0),
+        priority="P1",
     )
 
 @mcp.tool()
@@ -384,10 +514,14 @@ def submit_rna_batch_evaluation(
             "checkpoint": "repo/RDesign/checkpoints/checkpoint.pth",
             "output": output_dir,
             "device": "cuda" if device >= 0 else "cpu",
-            "ss_dir": ss_dir,
-            "max_files": max_files
+            "batch_size": 1,
+            "max_files": max_files,
         },
-        job_name=job_name
+        job_name=job_name,
+        python_executable=resolve_model_python(),
+        use_gpu_scheduler=device >= 0,
+        gpu_device=max(device, 0),
+        priority="P1",
     )
 
 @mcp.tool()
@@ -420,6 +554,10 @@ def submit_batch_rna_prediction(
     Returns:
         Dictionary with job_id for tracking the batch job
     """
+    if prediction_type not in {"with_ss", "no_ss"}:
+        return {"status": "error", "error": "prediction_type must be with_ss or no_ss"}
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
     if prediction_type == "with_ss" and not ss_files:
         return {"status": "error", "error": "ss_files required when prediction_type='with_ss'"}
 
@@ -428,21 +566,30 @@ def submit_batch_rna_prediction(
 
     script_path = str(SCRIPTS_DIR / "rna_sequence_design.py")
 
-    # Convert lists to comma-separated strings for CLI
-    inputs_str = ",".join(input_files)
-    ss_str = ",".join(ss_files) if ss_files else None
-
+    if len(input_files) != 1:
+        return {
+            "status": "error",
+            "error": "Current script supports one structure per job; submit one job per file",
+        }
+    args = {
+        "checkpoint": "repo/RDesign/checkpoints/checkpoint.pth",
+        "output": output_dir,
+        "device": "cuda" if device >= 0 else "cpu",
+        "temperature": temperature,
+        "pdb": input_files[0],
+    }
+    if prediction_type == "with_ss":
+        args["ss"] = ss_files[0]
+    else:
+        args["no-ss"] = True
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "batch_inputs": inputs_str,
-            "batch_ss": ss_str,
-            "output": output_dir,
-            "device": "cuda" if device >= 0 else "cpu",
-            "temperature": temperature,
-            "prediction_type": prediction_type
-        },
-        job_name=job_name or f"batch_{len(input_files)}_structures"
+        args=args,
+        job_name=job_name or "batch_1_structure",
+        python_executable=resolve_model_python(),
+        use_gpu_scheduler=device >= 0,
+        gpu_device=max(device, 0),
+        priority="P1",
     )
 
 # ==============================================================================
@@ -460,33 +607,7 @@ def validate_rna_structure(pdb_file: str) -> dict:
     Returns:
         Dictionary with validation results
     """
-    try:
-        pdb_path = Path(pdb_file)
-
-        if not pdb_path.exists():
-            return {"status": "error", "error": f"File not found: {pdb_file}"}
-
-        if not pdb_path.suffix.lower() == '.pdb':
-            return {"status": "warning", "warning": "File does not have .pdb extension"}
-
-        # Basic PDB validation
-        with open(pdb_path) as f:
-            lines = f.readlines()
-
-        atom_lines = [line for line in lines if line.startswith('ATOM')]
-        if len(atom_lines) == 0:
-            return {"status": "error", "error": "No ATOM records found in PDB file"}
-
-        return {
-            "status": "success",
-            "file": str(pdb_path),
-            "atom_count": len(atom_lines),
-            "total_lines": len(lines),
-            "is_valid": True
-        }
-
-    except Exception as e:
-        return {"status": "error", "error": f"Validation failed: {e}"}
+    return validate_structure(pdb_file)
 
 @mcp.tool()
 def get_example_data() -> dict:

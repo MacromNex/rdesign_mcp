@@ -25,6 +25,15 @@ from typing import Union, Optional, Dict, Any, List, Tuple
 import numpy as np
 import torch
 
+from lib.rdesign_core import (
+    apply_secondary_structure_constraints as _apply_constraints,
+    load_flat_config,
+    load_secondary_structure,
+    parse_pdb_entry,
+    safe_load_pickle,
+    safe_torch_load,
+)
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -104,7 +113,8 @@ def get_repo_components():
     try:
         from methods import RDesign
         from API import load_data
-        return RDesign, load_data
+        from API.featurizer import featurize_HC
+        return RDesign, load_data, featurize_HC
     except ImportError as e:
         raise ImportError(f"Cannot load RDesign modules. Ensure repo is available: {e}")
 
@@ -113,10 +123,13 @@ def get_repo_components():
 # ==============================================================================
 
 def run_rna_sequence_design(
-    data_root: Union[str, Path],
     checkpoint_path: Union[str, Path],
+    data_root: Optional[Union[str, Path]] = None,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    pdb_file: Optional[Union[str, Path]] = None,
+    ss_file: Optional[Union[str, Path]] = None,
+    apply_ss_constraints: Optional[bool] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -141,55 +154,80 @@ def run_rna_sequence_design(
         >>> print(f"Processed {len(result['results'])} structures")
     """
     # Setup
-    data_root = Path(data_root)
+    data_root = Path(data_root) if data_root is not None else None
     checkpoint_path = Path(checkpoint_path)
     config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
 
     # Validation
-    if not data_root.exists():
+    if data_root is not None and not data_root.exists():
         raise FileNotFoundError(f"Data root not found: {data_root}")
+    if pdb_file is None and data_root is None:
+        raise ValueError("Either pdb_file or data_root is required")
+    if pdb_file is not None and not Path(pdb_file).is_file():
+        raise FileNotFoundError(f"PDB file not found: {pdb_file}")
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     # Setup device and seed
-    device = setup_device(kwargs.get('device', 'auto'))
+    device_name = kwargs.get("device", config.get("device", "auto"))
+    if device_name == -1:
+        device_name = "cpu"
+    elif isinstance(device_name, int) and device_name >= 0:
+        device_name = f"cuda:{device_name}"
+    device = setup_device(str(device_name))
     set_seed(config['seed'])
 
     print(f"=== RDesign RNA Sequence Design ===")
-    print(f"Data root: {data_root}")
+    print(f"Input: {pdb_file if pdb_file is not None else data_root}")
     print(f"Checkpoint: {checkpoint_path}")
     print(f"Device: {device}")
     print()
 
     # Load components
-    RDesign, load_data = get_repo_components()
+    RDesign, load_data, featurize_HC = get_repo_components()
 
     # Initialize model
     args = create_default_args(config)
     method = RDesign(args, device, steps_per_epoch=1)
 
     # Load checkpoint
-    state_dict = torch.load(checkpoint_path, map_location=device)
+    state_dict = safe_torch_load(checkpoint_path, map_location=device)
     method.model.load_state_dict(state_dict)
     method.model.eval()
 
     print(f"Model loaded with {sum(p.numel() for p in method.model.parameters()):,} parameters")
 
-    # Load test data
-    test_loader = load_data(
-        batch_size=config['batch_size'],
-        data_root=str(data_root),
-        num_workers=0,
-        load_full_data=False
-    )
-    print(f"Loaded test data with {len(test_loader.dataset)} samples")
+    structure = load_secondary_structure(ss_file) if ss_file is not None else None
+    if pdb_file is not None:
+        entries = [parse_pdb_entry(pdb_file, structure)]
+    else:
+        dataset_file = data_root / "test_data.pt"
+        if not dataset_file.is_file():
+            raise FileNotFoundError(f"Test dataset not found: {dataset_file}")
+        entries = safe_load_pickle(
+            dataset_file,
+            trusted_root=Path("/data1024"),
+            allowed_sha256=None,
+        )
+        if structure is not None and len(entries) == 1:
+            entries[0] = {**entries[0], "ss": structure}
+    if not entries:
+        raise ValueError("No structures found for sequence design")
+    print(f"Loaded test data with {len(entries)} samples")
+
+    if apply_ss_constraints is None:
+        configured_constraints = config.get("apply_ss_constraints")
+        if configured_constraints is None:
+            configured_constraints = ss_file is not None
+        apply_ss_constraints = bool(configured_constraints)
 
     # Process sequences
     results = []
     alphabet = config['alphabet']
 
     with torch.no_grad():
-        for batch_idx, batch_data in enumerate(test_loader):
+        for batch_idx, entry in enumerate(entries):
+            batch_data = featurize_HC([entry])
             X, S, mask, lengths, clus, ss_pos, ss_pair, names = batch_data
             X, S, mask, ss_pos = to_device((X, S, mask, ss_pos), device)
 
@@ -197,18 +235,22 @@ def run_rna_sequence_design(
             logits, gt_S = method.model.sample(X=X, S=S, mask=mask)
             log_probs = torch.log_softmax(logits, dim=-1)
 
-            # Apply secondary structure constraints
-            if config.get('apply_ss_constraints', True):
-                log_probs = apply_secondary_structure_constraints(
-                    log_probs, ss_pos, ss_pair, mask, config
-                )
+            raw_log_probs = log_probs
+            constrained_log_probs, corrected_pairs = _apply_constraints(
+                log_probs,
+                ss_pos[mask == 1].long(),
+                ss_pair[0],
+                mask,
+                config,
+                apply=bool(apply_ss_constraints),
+            )
 
             # Get predicted sequence
-            S_pred = torch.argmax(log_probs, dim=1)
+            S_pred = torch.argmax(constrained_log_probs, dim=1)
 
-            # Calculate metrics
+            # Metrics are always computed from unconstrained likelihoods.
             recovery = S_pred.eq(gt_S).float().mean().cpu().numpy()
-            loss = torch.nn.functional.nll_loss(log_probs, gt_S, reduction='mean')
+            loss = torch.nn.functional.nll_loss(raw_log_probs, gt_S, reduction='mean')
             perplexity = torch.exp(loss).cpu().numpy()
 
             # Convert to sequence strings
@@ -223,7 +265,9 @@ def run_rna_sequence_design(
                 'true_sequence': true_sequence,
                 'recovery': float(recovery),
                 'perplexity': float(perplexity),
-                'length': len(sequence)
+                'length': len(sequence),
+                'corrected_pairs': corrected_pairs,
+                'ss_applied': bool(apply_ss_constraints),
             }
             results.append(result)
 
@@ -238,6 +282,7 @@ def run_rna_sequence_design(
     summary = {
         'num_structures': len(results),
         'mean_recovery': float(np.mean(recoveries)),
+        'median_recovery': float(np.median(recoveries)),
         'std_recovery': float(np.std(recoveries)),
         'mean_perplexity': float(np.mean(perplexities)),
         'std_perplexity': float(np.std(perplexities))
@@ -248,10 +293,13 @@ def run_rna_sequence_design(
         'results': results,
         'summary': summary,
         'metadata': {
-            'data_root': str(data_root),
+            'data_root': str(data_root) if data_root is not None else None,
+            'pdb_file': str(pdb_file) if pdb_file is not None else None,
+            'ss_file': str(ss_file) if ss_file is not None else None,
             'checkpoint': str(checkpoint_path),
             'device': str(device),
-            'config': config
+            'config': config,
+            'ss_contract': 'dot-bracket',
         }
     }
 
@@ -259,6 +307,8 @@ def run_rna_sequence_design(
     output_path = None
     if output_file:
         output_path = Path(output_file)
+        if output_path.suffix.lower() != '.json':
+            output_path = output_path / 'output.json'
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, 'w') as f:
             json.dump(output_data, f, indent=2)
@@ -273,33 +323,11 @@ def run_rna_sequence_design(
     return output_data
 
 def apply_secondary_structure_constraints(log_probs, ss_pos, ss_pair, mask, config):
-    """Apply secondary structure base pairing constraints"""
-    # Secondary structure temperature sharpening
-    ss_pos_masked = ss_pos[mask == 1].long()
-    log_probs = log_probs.clone()
-    log_probs[ss_pos_masked] = log_probs[ss_pos_masked] / config['ss_temp']
-
-    # Base pairing constraints
-    pre_base_pairs = {0: 1, 1: 0, 2: 3, 3: 2}  # A-U, U-A, C-G, G-C
-    pre_great_pairs = ((0, 1), (1, 0), (2, 3), (3, 2))
-
-    S_pred = torch.argmax(log_probs, dim=1)
-    pos_probs = log_probs.softmax(-1)
-
-    for pair in ss_pair[0]:
-        s_pos_a, s_pos_b = pair
-        if s_pos_a is None or s_pos_b is None or s_pos_b >= S_pred.shape[0]:
-            continue
-        if (S_pred[s_pos_a].item(), S_pred[s_pos_b].item()) in pre_great_pairs:
-            continue
-
-        # Enforce base pairing
-        if pos_probs[s_pos_a][S_pred[s_pos_a]] > pos_probs[s_pos_b][S_pred[s_pos_b]]:
-            S_pred[s_pos_b] = pre_base_pairs[S_pred[s_pos_a].item()]
-        elif pos_probs[s_pos_a][S_pred[s_pos_a]] < pos_probs[s_pos_b][S_pred[s_pos_b]]:
-            S_pred[s_pos_a] = pre_base_pairs[S_pred[s_pos_b].item()]
-
-    return log_probs
+    """Apply dot-bracket constraints and return constrained logits."""
+    if hasattr(ss_pos, "dim") and getattr(ss_pos, "dim", lambda: 0)() > 1:
+        ss_pos = ss_pos[mask == 1].long()
+    pairs = ss_pair[0] if ss_pair and isinstance(ss_pair[0], list) else ss_pair
+    return _apply_constraints(log_probs, ss_pos, pairs, mask, config, apply=True)
 
 # ==============================================================================
 # CLI Interface
@@ -310,22 +338,29 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument('--input', '-i', required=True, help='Data root directory path')
+    parser.add_argument('--input', '-i', help='Data root directory path')
+    parser.add_argument('--pdb', help='Single RNA PDB file')
+    parser.add_argument('--ss', help='Dot-bracket .ss/.txt or scalar-string .npy')
+    parser.add_argument('--no-ss', action='store_true', help='Disable SS constraints')
     parser.add_argument('--checkpoint', '-c', required=True, help='Model checkpoint path')
     parser.add_argument('--output', '-o', help='Output JSON file path')
     parser.add_argument('--config', help='Config file (JSON)')
     parser.add_argument('--device', default='auto', help='Device (auto/cuda/cpu)')
     parser.add_argument('--batch_size', type=int, default=1, help='Batch size')
-    parser.add_argument('--apply_ss_constraints', action='store_true', default=True,
-                       help='Apply secondary structure constraints')
+    parser.add_argument('--temperature', type=float, default=0.5,
+                       help='Secondary-structure temperature')
 
     args = parser.parse_args()
+    if not args.pdb and not args.input:
+        parser.error('one of --pdb or --input is required')
+    if args.ss and args.no_ss:
+        parser.error('--ss and --no-ss are mutually exclusive')
 
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_flat_config(args.config, Path(args.config).parent)
+    config = {**(config or {}), 'ss_temp': args.temperature}
 
     # Run
     result = run_rna_sequence_design(
@@ -335,7 +370,9 @@ def main():
         config=config,
         device=args.device,
         batch_size=args.batch_size,
-        apply_ss_constraints=args.apply_ss_constraints
+        pdb_file=args.pdb,
+        ss_file=args.ss,
+        apply_ss_constraints=not args.no_ss,
     )
 
     print(f"✅ Success: {result.get('output_file', 'Completed')}")

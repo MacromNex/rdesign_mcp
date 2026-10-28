@@ -152,7 +152,7 @@ The server supports multiple configuration files in the `configs/` directory:
 ### Testing
 ```bash
 # Test basic functionality
-python test_server.py
+python tests/run_integration_tests.py
 
 # Test server startup
 fastmcp dev src/server.py

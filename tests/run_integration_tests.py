@@ -69,7 +69,7 @@ class RDesignMCPTestRunner:
         try:
             # Test import
             result = subprocess.run([
-                "python", "-c", "from src.server import mcp; print('OK')"
+                sys.executable, "-c", "from src.server import mcp; print('OK')"
             ], capture_output=True, text=True, timeout=30, cwd=self.project_root)
 
             if result.returncode != 0:
@@ -82,7 +82,7 @@ class RDesignMCPTestRunner:
 
             # Test job manager import
             result = subprocess.run([
-                "python", "-c", "from src.jobs.manager import job_manager; print('Job manager OK')"
+                sys.executable, "-c", "from src.jobs.manager import job_manager; print('Job manager OK')"
             ], capture_output=True, text=True, timeout=30, cwd=self.project_root)
 
             if result.returncode != 0:
@@ -155,13 +155,13 @@ class RDesignMCPTestRunner:
             test_script = f'''
 import sys
 sys.path.insert(0, "src")
-from server import validate_rna_structure
+from tools.rdesign import validate_rna_structure
 result = validate_rna_structure("{self.test_files['sample_pdb']}")
 print(result["status"])
 '''
 
             result = subprocess.run([
-                "python", "-c", test_script
+                sys.executable, "-c", test_script
             ], capture_output=True, text=True, cwd=self.project_root, timeout=30)
 
             if result.returncode == 0 and "success" in result.stdout:
@@ -200,7 +200,7 @@ print(f"get_job_status: {'error' if 'error' in result else 'unexpected'}")
 '''
 
             result = subprocess.run([
-                "python", "-c", test_script
+                sys.executable, "-c", test_script
             ], capture_output=True, text=True, cwd=self.project_root, timeout=30)
 
             stdout = result.stdout.strip()
@@ -228,13 +228,13 @@ print(f"get_job_status: {'error' if 'error' in result else 'unexpected'}")
             test_script = '''
 import sys
 sys.path.insert(0, "src")
-from server import validate_rna_structure
+from tools.rdesign import validate_rna_structure
 result = validate_rna_structure("/nonexistent/file.pdb")
 print(result["status"])
 '''
 
             result = subprocess.run([
-                "python", "-c", test_script
+                sys.executable, "-c", test_script
             ], capture_output=True, text=True, cwd=self.project_root, timeout=30)
 
             if result.returncode == 0 and "error" in result.stdout:

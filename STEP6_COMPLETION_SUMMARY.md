@@ -7,7 +7,7 @@ Successfully converted the clean scripts from Step 5 into a fully functional MCP
 ## 📊 What We Built
 
 ### 🏗️ Core Infrastructure
-- **MCP Server**: `src/server.py` - Complete FastMCP server with 15 tools
+- **MCP Server**: `src/server.py` - Complete FastMCP server with 16 tools
 - **Job Manager**: `src/jobs/manager.py` - Robust async job execution system
 - **Directory Structure**: Organized MCP server architecture
 

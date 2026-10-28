@@ -1,6 +1,6 @@
 # RDesign MCP
 
-> RNA sequence design and analysis tools for protein structure-guided RNA generation
+> RNA sequence design and analysis tools for tertiary-structure-guided RNA generation
 
 ## Table of Contents
 - [Overview](#overview)
@@ -59,14 +59,15 @@ RDesign MCP provides comprehensive RNA sequence design and analysis capabilities
 
 ### Quick Setup
 
-The easiest way to set up the environment is using the provided setup script:
+The setup script creates two isolated environments under `/data1024`; it does not write `env/` into the repository:
 
 ```bash
 cd rdesign_mcp
+export RDESIGN_RUNTIME_ROOT=/data1024/macromnex/runtime/rdesign_mcp
 bash quick_setup.sh
 ```
 
-This will automatically create the environment and install all dependencies.
+It installs the Python 3.9 model stack and the Python 3.10 MCP stack. Set `RDESIGN_MODEL_PYTHON` before starting the server; model tools execute through that absolute interpreter.
 
 ### Manual Installation (Alternative)
 
@@ -77,11 +78,9 @@ If you prefer manual installation:
 mamba create -p ./env python=3.10 -y
 mamba activate ./env
 
-# Install dependencies
-pip install -r requirements.txt
-
-# Install MCP dependencies
-pip install fastmcp loguru --ignore-installed
+# Install the pinned model and MCP environments under /data1024
+export RDESIGN_RUNTIME_ROOT=/data1024/macromnex/runtime/rdesign_mcp
+bash quick_setup.sh
 ```
 
 ---
@@ -108,17 +107,20 @@ mamba activate ./env
 
 # Generate RNA sequence from structure
 python scripts/rna_sequence_design.py \
-  --input examples/data/sample.pdb \
-  --output results/sequence_design/ \
+  --pdb examples/data/sample.pdb \
+  --no-ss \
+  --checkpoint "$RDESIGN_CHECKPOINT" \
+  --output "$RDESIGN_TRUSTED_ROOT/macromnex/tmp/rdesign_mcp/sequence_design/" \
   --config configs/default.json
 ```
 
 **Parameters:**
-- `--input, -i`: Path to PDB file with 3D RNA structure (required)
-- `--output, -o`: Output directory for results (default: results/)
-- `--config, -c`: Configuration file path (default: configs/default.json)
-- `--device`: Computing device (-1 for CPU, 0+ for GPU)
-- `--temperature`: Sampling temperature (default: 1.0)
+- `--pdb`: Single RNA PDB file; alternatively `--input` selects a dataset root
+- `--ss`: Dot-bracket `.ss`/`.txt` file or scalar-string `.npy`; use `--no-ss` to disable constraints
+- `--checkpoint, -c`: Official checkpoint (required; SHA-256 allowlisted)
+- `--output, -o`: JSON file path or output directory
+- `--device`: `auto`, `cpu`, `cuda`, or a CUDA index
+- `--temperature`: Secondary-structure temperature (default: 0.5)
 
 #### Dataset Analysis
 
@@ -179,8 +181,12 @@ Add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "RDesign": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rdesign_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rdesign_mcp/src/server.py"]
+      "command": "/data1024/macromnex/runtime/rdesign_mcp/mcp-env/bin/python",
+      "args": ["/data1024/macromnex/mcp/rdesign_mcp/src/server.py"],
+      "env": {
+        "RDESIGN_MODEL_PYTHON": "/data1024/macromnex/runtime/rdesign_mcp/env/bin/python",
+        "RDESIGN_CHECKPOINT": "/data1024/macromnex/runtime/rdesign_mcp/work-fix/repo/RDesign/checkpoints/checkpoint.pth"
+      }
     }
   }
 }
@@ -252,8 +258,12 @@ Add to `~/.gemini/settings.json`:
 {
   "mcpServers": {
     "RDesign": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rdesign_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rdesign_mcp/src/server.py"]
+      "command": "/data1024/macromnex/runtime/rdesign_mcp/mcp-env/bin/python",
+      "args": ["/data1024/macromnex/mcp/rdesign_mcp/src/server.py"],
+      "env": {
+        "RDESIGN_MODEL_PYTHON": "/data1024/macromnex/runtime/rdesign_mcp/env/bin/python",
+        "RDESIGN_CHECKPOINT": "/data1024/macromnex/runtime/rdesign_mcp/work-fix/repo/RDesign/checkpoints/checkpoint.pth"
+      }
     }
   }
 }
@@ -325,8 +335,10 @@ These tools return a job_id for tracking (> 10 minutes):
 **Using Script:**
 ```bash
 python scripts/rna_sequence_design.py \
-  --input examples/data/sample.pdb \
-  --output results/sequence_design/ \
+  --pdb examples/data/sample.pdb \
+  --no-ss \
+  --checkpoint "$RDESIGN_CHECKPOINT" \
+  --output "$RDESIGN_TRUSTED_ROOT/macromnex/tmp/rdesign_mcp/sequence_design/" \
   --config configs/default.json
 ```
 
@@ -336,7 +348,7 @@ Use predict_rna_sequence_no_ss to process @examples/data/sample.pdb and save res
 ```
 
 **Expected Output:**
-- Generated RNA sequences in FASTA format
+- Generated RNA sequences in JSON format
 - Recovery rate and accuracy metrics
 - Structural analysis report
 
@@ -458,10 +470,9 @@ The `configs/` directory contains configuration templates:
 
 **Problem:** Environment not found
 ```bash
-# Recreate environment
-mamba create -p ./env python=3.10 -y
-mamba activate ./env
-pip install -r requirements.txt
+# Recreate the isolated environments without writing into the checkout
+export RDESIGN_RUNTIME_ROOT=/data1024/macromnex/runtime/rdesign_mcp
+bash quick_setup.sh
 ```
 
 **Problem:** Import errors
@@ -582,5 +593,21 @@ Based on RDesign research project for RNA sequence design and structure analysis
 
 ## Credits
 
-Based on [RDesign](https://github.com/ChengqianLu/RDesign) - RNA inverse folding with geometric deep learning
+Based on [RDesign](https://github.com/A4Bio/RDesign) - RNA inverse folding with geometric deep learning
 
+
+## GPU Execution Boundary
+
+
+All GPU validation for this project must be launched through the exclusive queue:
+
+```bash
+RDESIGN_MODEL_PYTHON=/data1024/macromnex/runtime/rdesign_mcp/env/bin/python \
+python3 /data1024/macromnex/runtime/gpu/with_gpu.py run \
+  --project rdesign_mcp --profile rdesign_mcp --priority P0 --device 0 --timeout 3600 -- \
+  /data1024/macromnex/runtime/rdesign_mcp/env/bin/python \
+  scripts/rna_sequence_design.py --input data/RNAsolo --no-ss \
+  --checkpoint "$RDESIGN_CHECKPOINT" --output /data1024/macromnex/evidence/rdesign_mcp/artifacts/gpu.json --device cuda
+```
+
+Do not invoke model scripts or Docker GPU containers directly. The MCP server itself only launches CPU-bound tool subprocesses; GPU execution is intentionally delegated to the scheduler in the verification harness.

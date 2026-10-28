@@ -26,6 +26,8 @@ from collections import Counter
 import numpy as np
 import torch
 
+from lib.rdesign_core import load_flat_config, safe_load_pickle, safe_torch_load
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -192,7 +194,8 @@ def get_repo_components():
     try:
         from methods import RDesign
         from API import load_data
-        return RDesign, load_data
+        from API.featurizer import featurize_HC
+        return RDesign, load_data, featurize_HC
     except ImportError as e:
         raise ImportError(f"Cannot load RDesign modules. Ensure repo is available: {e}")
 
@@ -205,6 +208,7 @@ def run_rna_model_evaluation(
     checkpoint_path: Union[str, Path],
     output_dir: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    max_files: Optional[int] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -241,7 +245,10 @@ def run_rna_model_evaluation(
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     # Setup device and seed
-    device = setup_device(kwargs.get('device', 'auto'))
+    device_name = kwargs.get("device", config.get("device", "auto"))
+    if device_name == -1:
+        device_name = "cpu"
+    device = setup_device(str(device_name))
     set_seed(config['seed'])
 
     print(f"=== RDesign Model Evaluation ===")
@@ -251,27 +258,29 @@ def run_rna_model_evaluation(
     print()
 
     # Load components
-    RDesign, load_data = get_repo_components()
+    RDesign, load_data, featurize_HC = get_repo_components()
 
     # Initialize model
     args = create_default_args(config)
     method = RDesign(args, device, steps_per_epoch=1)
 
     # Load checkpoint
-    state_dict = torch.load(checkpoint_path, map_location=device)
+    state_dict = safe_torch_load(checkpoint_path, map_location=device)
     method.model.load_state_dict(state_dict)
     method.model.eval()
 
     print(f"Model loaded with {sum(p.numel() for p in method.model.parameters()):,} parameters")
 
-    # Load test data
-    test_loader = load_data(
-        batch_size=config['batch_size'],
-        data_root=str(data_root),
-        num_workers=0,
-        load_full_data=False
-    )
-    print(f"Loaded test data with {len(test_loader.dataset)} samples")
+    # Load test data through the same checksum/trust boundary as other tools.
+    dataset_file = data_root / "test_data.pt"
+    if not dataset_file.is_file():
+        raise FileNotFoundError(f"Test dataset not found: {dataset_file}")
+    entries = safe_load_pickle(dataset_file, trusted_root=Path("/data1024"))
+    if max_files is not None:
+        if max_files <= 0:
+            raise ValueError("max_files must be positive")
+        entries = entries[:max_files]
+    print(f"Loaded test data with {len(entries)} samples")
 
     # Evaluation
     alphabet = config['alphabet']
@@ -279,14 +288,17 @@ def run_rna_model_evaluation(
     all_targets = []
     all_recoveries = []
     all_perplexities = []
+    all_lengths = []
     batch_results = []
 
     total_loss = 0.0
     total_samples = 0
+    total_nucleotides = 0
 
     print("Starting model evaluation...")
     with torch.no_grad():
-        for batch_idx, batch_data in enumerate(test_loader):
+        for batch_idx, entry in enumerate(entries):
+            batch_data = featurize_HC([entry])
             X, S, mask, lengths, clus, ss_pos, ss_pair, names = batch_data
             X, S, mask, lengths, clus, ss_pos = to_device((X, S, mask, lengths, clus, ss_pos), device)
 
@@ -295,8 +307,10 @@ def run_rna_model_evaluation(
             log_probs = torch.log_softmax(logits, dim=-1)
 
             # Calculate loss
-            loss = torch.nn.functional.nll_loss(log_probs, S_target, reduction='mean')
-            total_loss += loss.item()
+            token_loss = torch.nn.functional.nll_loss(log_probs, S_target, reduction="none")
+            loss = token_loss.mean()
+            total_loss += float(token_loss.sum().item())
+            total_nucleotides += int(token_loss.numel())
             total_samples += 1
 
             # Get predictions
@@ -309,6 +323,7 @@ def run_rna_model_evaluation(
             # Recovery for this batch
             recovery = (pred_seq == target_seq).mean()
             all_recoveries.append(recovery)
+            all_lengths.append(int(len(target_seq)))
 
             # Perplexity
             perplexity = torch.exp(loss).cpu().numpy()
@@ -338,11 +353,16 @@ def run_rna_model_evaluation(
             print(f"Batch {batch_idx}: Recovery={recovery:.4f}, Perplexity={perplexity:.4f}")
 
     # Calculate overall metrics
-    mean_recovery = float(np.mean(all_recoveries))
+    if all_recoveries:
+        token_weights = np.asarray(all_lengths, dtype=np.float64)
+        mean_recovery = float(np.average(np.asarray(all_recoveries, dtype=np.float64), weights=token_weights))
+    else:
+        mean_recovery = float("nan")
     std_recovery = float(np.std(all_recoveries))
-    mean_perplexity = float(np.mean(all_perplexities))
+    mean_loss = total_loss / total_nucleotides if total_nucleotides else float("nan")
+    token_weighted_perplexity = float(np.exp(mean_loss))
+    mean_perplexity = token_weighted_perplexity
     std_perplexity = float(np.std(all_perplexities))
-    mean_loss = total_loss / total_samples
 
     # Classification metrics
     classification_metrics = calculate_classification_metrics(
@@ -354,6 +374,10 @@ def run_rna_model_evaluation(
         'num_batches': total_samples,
         'total_nucleotides': len(all_predictions),
         'mean_recovery': mean_recovery,
+        'median_recovery': float(np.median(all_recoveries)),
+        'official_recovery': float(np.median(all_recoveries)),
+        'token_weighted_perplexity': token_weighted_perplexity,
+        'official_perplexity': token_weighted_perplexity,
         'std_recovery': std_recovery,
         'mean_perplexity': mean_perplexity,
         'std_perplexity': std_perplexity,
@@ -428,6 +452,8 @@ def main():
     parser.add_argument('--config', help='Config file (JSON)')
     parser.add_argument('--device', default='auto', help='Device (auto/cuda/cpu)')
     parser.add_argument('--batch_size', type=int, default=1, help='Batch size')
+    parser.add_argument('--max_files', type=int, default=None,
+                        help='Maximum number of test structures to evaluate')
     parser.add_argument('--detailed_analysis', action='store_true', default=True,
                        help='Perform detailed per-batch analysis')
     parser.add_argument('--save_predictions', action='store_true', default=True,
@@ -438,8 +464,7 @@ def main():
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_flat_config(args.config, Path(args.config).parent)
 
     # Run
     result = run_rna_model_evaluation(
@@ -449,6 +474,7 @@ def main():
         config=config,
         device=args.device,
         batch_size=args.batch_size,
+        max_files=args.max_files,
         detailed_analysis=args.detailed_analysis,
         save_predictions=args.save_predictions
     )

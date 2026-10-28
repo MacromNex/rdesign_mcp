@@ -19,11 +19,12 @@ Example:
 import argparse
 import json
 import os
-import pickle
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 from collections import Counter
 import numpy as np
+
+from lib.rdesign_core import load_flat_config, safe_load_pickle
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -200,8 +201,10 @@ def run_rna_data_loading(
             print(f"Loading RNAsolo {mode} dataset...")
 
             try:
-                with open(dataset_file, 'rb') as f:
-                    data = pickle.load(f)
+                data = safe_load_pickle(dataset_file, trusted_root=Path("/data1024"))
+                limit = config.get("max_analysis_samples")
+                if limit is not None and int(limit) > 0:
+                    data = data[: int(limit)]
 
                 print(f"  Found {len(data)} structures")
 
@@ -279,10 +282,15 @@ def run_rna_data_loading(
         print(f"\nFound {len(pdb_files)} PDB files, analyzing...")
 
         pdb_data = []
-        for pdb_file in pdb_files[:10]:  # Limit to first 10 for efficiency
+        pdb_limit = config.get("max_analysis_samples")
+        pdb_limit = min(10, int(pdb_limit)) if pdb_limit else 10
+        for pdb_file in pdb_files[:pdb_limit]:
             structure_info = parse_pdb_file(pdb_file)
             if structure_info:
                 pdb_data.append(structure_info)
+
+        if len(pdb_data) > 10:
+            pdb_data = pdb_data[:10]
 
         if pdb_data:
             sequences = [item['sequence'] for item in pdb_data]
@@ -382,8 +390,7 @@ def main():
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_flat_config(args.config, Path(args.config).parent)
 
     # Run
     result = run_rna_data_loading(
