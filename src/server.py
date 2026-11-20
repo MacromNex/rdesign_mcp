@@ -564,23 +564,42 @@ def submit_batch_rna_prediction(
     if prediction_type == "with_ss" and len(input_files) != len(ss_files):
         return {"status": "error", "error": "input_files and ss_files must have same length"}
 
-    script_path = str(SCRIPTS_DIR / "rna_sequence_design.py")
+    import tempfile
 
-    if len(input_files) != 1:
-        return {
-            "status": "error",
-            "error": "Current script supports one structure per job; submit one job per file",
-        }
+    script_path = str(SCRIPTS_DIR / "rna_batch_prediction.py")
+    batch_root = Path(output_dir).expanduser().resolve() if output_dir else MCP_ROOT / "tmp"
+    batch_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".json",
+        prefix="rna_batch_specs_",
+        dir=batch_root,
+        delete=False,
+    ) as handle:
+        json.dump(
+            [
+                {
+                    "pdb_file": pdb_file,
+                    "ss_file": (
+                        ss_files[index]
+                        if prediction_type == "with_ss" and ss_files
+                        else None
+                    ),
+                }
+                for index, pdb_file in enumerate(input_files)
+            ],
+            handle,
+        )
+        specs_file = handle.name
     args = {
         "checkpoint": "repo/RDesign/checkpoints/checkpoint.pth",
         "output": output_dir,
         "device": "cuda" if device >= 0 else "cpu",
         "temperature": temperature,
-        "pdb": input_files[0],
+        "specs-file": specs_file,
+        "batch_size": 1,
     }
-    if prediction_type == "with_ss":
-        args["ss"] = ss_files[0]
-    else:
+    if prediction_type == "no_ss":
         args["no-ss"] = True
     return job_manager.submit_job(
         script_path=script_path,
