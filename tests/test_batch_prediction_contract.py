@@ -20,7 +20,7 @@ def test_submit_batch_prediction_accepts_multiple_inputs(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "job_manager", Manager())
     monkeypatch.setattr(server, "resolve_model_python", lambda: sys.executable)
     output = tmp_path / "out"
-    result = server.submit_batch_rna_prediction(
+    result = server.submit_batch_rna_prediction.fn(
         input_files=["/tmp/a.pdb", "/tmp/b.pdb"],
         prediction_type="no_ss",
         output_dir=str(output),
