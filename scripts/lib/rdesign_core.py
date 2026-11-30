@@ -97,11 +97,16 @@ def safe_load_pickle(
         return _RestrictedUnpickler(handle).load()
 
 
+def default_trusted_root() -> Path:
+    """Trusted data volume; RDESIGN_TRUSTED_ROOT overrides it (as in src/server.py)."""
+    return Path(os.environ.get("RDESIGN_TRUSTED_ROOT", "/data1024"))
+
+
 def safe_torch_load(
     path: Union[str, Path],
     *,
     map_location="cpu",
-    trusted_root: Union[str, Path] = "/data1024",
+    trusted_root: Union[str, Path, None] = None,
     allowed_sha256: Optional[Iterable[str]] = None,
 ):
     """Load only allowlisted checkpoints from the trusted data volume.
@@ -110,7 +115,7 @@ def safe_torch_load(
     the trust boundary that prevents arbitrary pickle execution.
     """
 
-    source = ensure_within(path, trusted_root)
+    source = ensure_within(path, trusted_root or default_trusted_root())
     if not source.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {source}")
     allowed = set(OFFICIAL_CHECKPOINT_SHA256)

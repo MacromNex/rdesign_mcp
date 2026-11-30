@@ -24,7 +24,7 @@ from typing import Union, Optional, Dict, Any, List
 from collections import Counter
 import numpy as np
 
-from lib.rdesign_core import load_flat_config, safe_load_pickle
+from lib.rdesign_core import default_trusted_root, load_flat_config, safe_load_pickle
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -201,7 +201,7 @@ def run_rna_data_loading(
             print(f"Loading RNAsolo {mode} dataset...")
 
             try:
-                data = safe_load_pickle(dataset_file, trusted_root=Path("/data1024"))
+                data = safe_load_pickle(dataset_file, trusted_root=default_trusted_root())
                 limit = config.get("max_analysis_samples")
                 if limit is not None and int(limit) > 0:
                     data = data[: int(limit)]

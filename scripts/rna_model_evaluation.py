@@ -26,7 +26,7 @@ from collections import Counter
 import numpy as np
 import torch
 
-from lib.rdesign_core import load_flat_config, safe_load_pickle, safe_torch_load
+from lib.rdesign_core import default_trusted_root, load_flat_config, safe_load_pickle, safe_torch_load
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -275,7 +275,7 @@ def run_rna_model_evaluation(
     dataset_file = data_root / "test_data.pt"
     if not dataset_file.is_file():
         raise FileNotFoundError(f"Test dataset not found: {dataset_file}")
-    entries = safe_load_pickle(dataset_file, trusted_root=Path("/data1024"))
+    entries = safe_load_pickle(dataset_file, trusted_root=default_trusted_root())
     if max_files is not None:
         if max_files <= 0:
             raise ValueError("max_files must be positive")

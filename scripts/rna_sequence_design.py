@@ -26,6 +26,7 @@ import numpy as np
 import torch
 
 from lib.rdesign_core import (
+    default_trusted_root,
     apply_secondary_structure_constraints as _apply_constraints,
     load_flat_config,
     load_secondary_structure,
@@ -206,7 +207,7 @@ def run_rna_sequence_design(
             raise FileNotFoundError(f"Test dataset not found: {dataset_file}")
         entries = safe_load_pickle(
             dataset_file,
-            trusted_root=Path("/data1024"),
+            trusted_root=default_trusted_root(),
             allowed_sha256=None,
         )
         if structure is not None and len(entries) == 1:
