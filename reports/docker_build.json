@@ -1,0 +1,21 @@
+{
+  "mcp_name": "rdesign_mcp",
+  "image": "rdesign_mcp:latest",
+  "image_size": "9.62GB (3.24GB content)",
+  "gpu": true,
+  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_volumes": [],
+  "weights_baked": ["repo/RDesign/checkpoints/checkpoint.pth (tracked in RDesign git @12716159)", "data/RNAsolo/test_data.pt (example test set)"],
+  "smoke_test": {"initialize": "pass", "tools_list": 16,
+                 "sync_call": {"tool": "evaluate_rna_model", "result": "pass",
+                               "evidence": "evaluate_rna_model on RNAsolo (223 structures, cuda): mean_recovery 0.4135, accuracy 0.4303, e.g. 3SKI_1_A recovery 0.364"},
+                 "async_job": {"tool": "submit_rna_batch_evaluation", "result": "fail",
+                               "evidence": "job spawned in-image but script exits 2: 'rna_model_evaluation.py: error: unrecognized arguments: --ss_dir ...' (tool bug, see known_issues)"}},
+  "known_issues": [
+    "All submit_* tools pass CLI flags the scripts do not accept: submit_rna_batch_evaluation -> --ss_dir/--max_files (src/server.py:384-392 vs scripts/rna_model_evaluation.py:425-433); submit_rna_sequence_prediction_* -> --pdb_file/--ss_file/--temperature (src/server.py:300-310, 340-350 vs scripts/rna_sequence_design.py:313-319); submit_batch_rna_prediction -> --batch_inputs/--batch_ss/--prediction_type. Jobs fail with argparse 'unrecognized arguments' (exit 2).",
+    "predict_rna_sequence_with_ss / predict_rna_sequence_no_ss ignore pdb_file/ss_file and call run_rna_sequence_design(data_root='.') (src/server.py:126-135, 170-178), so they fail with \"No such file or directory: './test_data.pt'\". The device argument is also ignored (scripts/rna_sequence_design.py uses kwargs.get('device','auto')).",
+    "RDesign uses np.int (removed in numpy 1.24): image pins numpy==1.23.5. The local server env (env/, numpy 2.2.6, no torch) cannot run the in-process model tools at all; torch lived only in env_py3.9.",
+    "Server prints progress to stdout (non-JSON lines); MCP clients tolerate it."
+  ],
+  "status": "success"
+}
