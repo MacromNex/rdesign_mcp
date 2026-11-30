@@ -2,7 +2,7 @@
 
 **RNA inverse folding (structure-to-sequence design) and model evaluation via Docker**
 
-An MCP (Model Context Protocol) server wrapping RDesign, a geometric deep learning model that designs RNA sequences for a target 3D structure. The RDesign checkpoint and the RNAsolo test set are baked into the image:
+An MCP (Model Context Protocol) server wrapping RDesign, a geometric deep learning model that designs RNA sequences for a target 3D structure. The RDesign checkpoint is baked into the image:
 - Design RNA sequences from a 3D structure, with or without secondary-structure constraints
 - Evaluate the RDesign model on a structure dataset (sequence recovery and accuracy metrics)
 - Analyze RNA structure datasets (lengths, composition, statistics)
@@ -28,7 +28,7 @@ claude mcp add rdesign -- docker run -i --rm --user `id -u`:`id -g` --gpus all -
 **Note:** Run from your project directory; `` `pwd` `` is mounted so the server can read your inputs and write outputs.
 Use absolute paths under that directory for input and output files.
 
-**Docker notes:** The RDesign checkpoint (`repo/RDesign/checkpoints/checkpoint.pth`) and the RNAsolo test set (`/app/data/RNAsolo`) are baked into the image. Tools run on CPU by default; `--gpus all` lets `device="cuda"`/`device=0` use the GPU. In the container the checkpoint path is `/app/repo/RDesign/checkpoints/checkpoint.pth`.
+**Docker notes:** The RDesign checkpoint (`repo/RDesign/checkpoints/checkpoint.pth`) is baked into the image. Datasets are not: put an RNAsolo-format dataset directory (containing `test_data.pt`) under your project directory and pass its absolute path. Tools run on CPU by default; `--gpus all` lets `device="cuda"`/`device=0` use the GPU. In the container the checkpoint path is `/app/repo/RDesign/checkpoints/checkpoint.pth`.
 
 **Requirements:**
 - Docker (NVIDIA runtime only needed if you want GPU acceleration)
@@ -93,13 +93,13 @@ Once registered, you can use the RDesign tools directly in Claude Code. Here are
 ### Example 1: Model Evaluation on RNAsolo
 
 ```
-Use evaluate_rna_model with data_root /app/data/RNAsolo and checkpoint_path /app/repo/RDesign/checkpoints/checkpoint.pth on device cuda, save results to /path/to/results/eval/, and report the mean sequence recovery and the five best- and worst-recovered structures.
+Use evaluate_rna_model with data_root /path/to/data/RNAsolo and checkpoint_path /app/repo/RDesign/checkpoints/checkpoint.pth on device cuda, save results to /path/to/results/eval/, and report the mean sequence recovery and the five best- and worst-recovered structures.
 ```
 
 ### Example 2: Dataset Analysis
 
 ```
-Use analyze_rna_dataset on /app/data/RNAsolo with max_samples 50 and output_dir /path/to/results/dataset_stats/. Summarize the length distribution and nucleotide composition.
+Use analyze_rna_dataset on /path/to/data/RNAsolo with max_samples 50 and output_dir /path/to/results/dataset_stats/. Summarize the length distribution and nucleotide composition.
 ```
 
 ### Example 3: Structure File Validation
@@ -135,7 +135,7 @@ npm install -g @anthropic-ai/claude-code
 - Known limitation: all `submit_*` tools pass command-line flags the underlying scripts do not accept, so the jobs fail immediately. Use the synchronous `evaluate_rna_model` and `analyze_rna_dataset` tools instead.
 
 **Paths inside the container**
-- The baked checkpoint is at `/app/repo/RDesign/checkpoints/checkpoint.pth` and the test set at `/app/data/RNAsolo`. Your own files and outputs must be under the mounted project directory.
+- The baked checkpoint is at `/app/repo/RDesign/checkpoints/checkpoint.pth`. Datasets (a directory with `test_data.pt`), your own files and outputs must be under the mounted project directory.
 
 ---
 

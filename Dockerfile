@@ -27,7 +27,6 @@ COPY --chmod=a+rX src/ ./src/
 COPY --chmod=a+rX scripts/ ./scripts/
 COPY --chmod=a+rX configs/ ./configs/
 COPY --chmod=a+rX examples/ ./examples/
-COPY --chmod=a+rX data/ ./data/
 
 RUN mkdir -p /app/jobs /app/results /app/tmp \
     && chmod a+rwx /app/jobs /app/results /app/tmp
